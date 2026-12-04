@@ -218,6 +218,9 @@
   const badge = (text, tone = '') => `<span class="badge ${tone}">${esc(text)}</span>`;
   const app = document.getElementById('app'), dialog = document.getElementById('dialog'), toast = document.getElementById('toast');
   let state = createState(), timer, pendingPatch = null, pendingPublish = null, generation = 0;
+  const desktop = window.reviewStudioDesktop ?? null;
+  let desktopState = null, desktopBusy = false, desktopError = '', policyDraft = null, policyDirty = false;
+  let policyRepository = 'northstar/billing-service';
   const runs = new Map(), stages = ['读取 PR 与变更意图', '追踪关联调用与保障', '核查发现与反例', '整理可操作的审查'];
   const active = () => getPR(state, state.active);
   function notify(text) { clearTimeout(timer); toast.textContent = text; toast.hidden = false; timer = setTimeout(() => { toast.hidden = true; }, 5000); }
@@ -229,7 +232,10 @@
   }
   function phase(pr) { return ({ idle: '待 AI 审查', running: '正在审查', ready: '结果已就绪', limited: '覆盖受限', stale: '需要重新审查', cancelled: '审查已取消' })[pr.review.phase]; }
   function nav() {
-    return `<aside class="nav"><a class="brand" href="#" data-action="route" data-route="inbox" aria-label="Review Studio 首页"><span>${icon('check')}</span><strong>Review Studio</strong></a><p class="workspace-label">NORTHSTAR · 示例工作区</p><nav aria-label="主要导航">${[['inbox', 'inbox', '审查收件箱'], ['history', 'history', '审查记录'], ['connections', 'link', '仓库连接']].map(([route, name, label]) => `<button class="nav-item ${(state.route === route || state.route === 'pr' && route === 'inbox') ? 'active' : ''}" data-action="route" data-route="${route}" title="${label}">${icon(name)}<span>${label}</span>${route === 'inbox' ? `<small>${state.pulls.filter((pr) => !reviewed(state, pr)).length}</small>` : ''}</button>`).join('')}</nav><div class="nav-bottom"><button class="nav-item" data-action="theme" aria-label="切换外观" title="切换外观">${icon('sun')}<span>切换${document.documentElement.dataset.theme === 'light' ? '深色' : '浅色'}外观</span></button><button class="nav-item" data-action="about" aria-label="原型与设计依据" title="原型与设计依据">${icon('info')}<span>原型与设计依据</span></button><div class="avatar-line"><span class="avatar">N</span><span>Northstar 团队<small>演示账号 · 非真实登录</small></span></div></div></aside>`;
+    const routes = [['inbox', 'inbox', '审查收件箱'], ['history', 'history', '审查记录'], ['connections', 'link', desktop ? '账号与模型' : '仓库连接']];
+    if (desktop) routes.push(['policy', 'file', '审查规范']);
+    const login = desktopState?.account.login;
+    return `<aside class="nav"><a class="brand" href="#" data-action="route" data-route="inbox" aria-label="Review Studio 首页"><span>${icon('check')}</span><strong>Review Studio</strong></a><p class="workspace-label">NORTHSTAR · 示例工作区</p><nav aria-label="主要导航">${routes.map(([route, name, label]) => `<button class="nav-item ${(state.route === route || state.route === 'pr' && route === 'inbox') ? 'active' : ''}" data-action="route" data-route="${route}" title="${label}">${icon(name)}<span>${label}</span>${route === 'inbox' ? `<small>${state.pulls.filter((pr) => !reviewed(state, pr)).length}</small>` : ''}</button>`).join('')}</nav><div class="nav-bottom"><button class="nav-item" data-action="theme" aria-label="切换外观" title="切换外观">${icon('sun')}<span>切换${document.documentElement.dataset.theme === 'light' ? '深色' : '浅色'}外观</span></button><button class="nav-item" data-action="about" aria-label="原型与设计依据" title="原型与设计依据">${icon('info')}<span>原型与设计依据</span></button><div class="avatar-line"><span class="avatar">${esc(login?.[0]?.toUpperCase() ?? 'N')}</span><span class="account-label">${esc(desktop ? login ?? '尚未连接账号' : 'Northstar 团队')}<small>${desktop ? '真实登录状态 · 仓库为示例' : '演示账号 · 非真实登录'}</small></span></div></div></aside>`;
   }
   function pageHeader(kicker, title, copy, action = '') {
     return `<header class="page-header"><div><p class="eyebrow">${kicker}</p><h1>${title}</h1><p>${copy}</p></div>${action}</header>`;
@@ -248,7 +254,40 @@
     }).join('') || '<div class="empty"><h2>还没有审查记录</h2><p>从收件箱打开一份 PR，处理发现后完成审查。</p><button class="button primary" data-action="route" data-route="inbox">前往收件箱</button></div>'}</div></div>`;
   }
   function connections() {
+    if (desktop) return nativeConnections();
     return `<div class="page">${pageHeader('CONNECTIONS', '连接仓库，而不是搬运代码', '示例连接仅管理本原型的访问状态，不读取账号、令牌或真实仓库。')}<section class="connection-card"><div class="connection-title"><span class="provider">${icon('branch')}</span><div><h2>GitHub · Northstar</h2><p>${state.connected ? '示例组织已连接 · 可运行审查和记录反馈' : '已断开 · 仍可浏览缓存的 PR'}</p></div>${badge(state.connected ? '演示连接正常' : '未连接', state.connected ? 'success' : 'medium')}</div><div class="connection-actions"><span>权限示意：读取 PR、代码与评论；发布审查。当前没有真实授权。</span><button class="button ${state.connected ? '' : 'primary'}" data-action="${state.connected ? 'disconnect' : 'connect'}">${state.connected ? '断开示例连接' : '连接 GitHub（演示）'}</button></div><h3>可审查的仓库</h3>${[...new Set(specs.map((s) => s.repo))].map((repo) => `<label class="repo-choice"><input type="checkbox" name="enabled-repo" value="${repo}" ${state.enabledRepos.includes(repo) ? 'checked' : ''} ${state.connected ? '' : 'disabled'}><span><strong>northstar/${repo}</strong><small>仅影响本原型的运行和发布权限，缓存记录不会删除。</small></span></label>`).join('')}</section></div>`;
+  }
+  async function desktopRequest(request) {
+    desktopBusy = true; desktopError = ''; render();
+    try {
+      const result = await desktop.request(request);
+      if (!result.ok) throw new Error(result.error);
+      desktopState = result.state;
+      if (!policyDraft || request.kind === 'save-policy') {
+        policyDraft = clone(desktopState.preferences.reviewPolicy);
+        policyDirty = false;
+      }
+      return result.state;
+    } catch (error) {
+      desktopError = error instanceof Error ? error.message : String(error);
+      notify(desktopError);
+      return null;
+    } finally { desktopBusy = false; render(); }
+  }
+  function nativeConnections() {
+    const account = desktopState?.account;
+    const phase = account?.phase ?? 'loading';
+    const labels = { disconnected: '未连接', loading: '正在读取登录身份', 'signed-out': '尚未登录', connected: '账号已连接', authorizing: '等待浏览器授权', error: '连接失败' };
+    const busy = desktopBusy || phase === 'loading' || phase === 'authorizing';
+    const selected = desktopState?.preferences.selectedModel, models = account?.models ?? [];
+    const model = models.find((item) => item.id === selected && item.enabled);
+    const loginPrompt = phase === 'authorizing' ? `<div class="notice"><strong>请在系统浏览器完成 GitHub 授权</strong><p>使用你希望连接的账号。令牌不会通过渲染页面传递。</p>${account.prompt?.kind === 'device' ? `<p>本次设备码：<code>${esc(account.prompt.code)}</code><br>${esc(account.prompt.url)}</p>` : ''}</div>` : '';
+    const actions = phase === 'authorizing' ? '<button class="button" data-action="desktop-cancel-login">取消登录</button>' : `<button class="button primary" data-action="desktop-connect" ${busy ? 'disabled' : ''}>${phase === 'connected' ? '刷新账号与模型' : '读取本机登录'}</button><button class="button" data-action="desktop-login" ${busy ? 'disabled' : ''}>浏览器登录 / 切换账号</button>${phase === 'connected' ? `<button class="button" data-action="desktop-disconnect" ${busy ? 'disabled' : ''}>断开此应用</button>` : ''}`;
+    return `<div class="page">${pageHeader('GITHUB & COPILOT', '使用你的账号，选择可用模型', '登录身份和模型目录来自真实 Copilot SDK；本轮不读取账号中的仓库，也不执行 AI 审查。')}<section class="connection-card"><div class="connection-title"><span class="provider">${icon('branch')}</span><div><h2>${account?.login ? esc(account.login) : 'GitHub 账号'}</h2><p>${account?.host ? esc(account.host) : '使用安全的系统凭据或浏览器授权，不粘贴令牌。'}${account?.authType ? ` · 认证来源 ${esc(account.authType)}` : ''}</p></div>${badge(labels[phase], phase === 'connected' ? 'success' : 'medium')}</div>${desktopError || account?.message ? `<div class="notice ${desktopError || phase === 'error' ? 'warning' : ''}" role="status">${esc(desktopError || account.message)}</div>` : ''}${loginPrompt}<div class="connection-actions"><span>断开只影响此应用；浏览器登录会更新本机 Copilot 身份，不切换 gh 的仓库账号。</span><div class="native-actions">${actions}</div></div><h3>服务提供的模型</h3><p class="muted native-copy">模型权限由当前账号和企业策略决定；选择会保存在当前电脑，不代表每个模型都已实测。</p><label class="field-label" for="desktop-model">当前模型</label><select id="desktop-model" ${busy || phase !== 'connected' ? 'disabled' : ''}><option value="" disabled ${!model ? 'selected' : ''}>${phase === 'connected' ? '选择模型' : '连接后读取模型列表'}</option>${models.map((item) => `<option value="${esc(item.id)}" ${item.id === model?.id ? 'selected' : ''} ${item.enabled ? '' : 'disabled'}>${esc(item.name)}${item.enabled ? '' : ' · 企业策略未启用'}</option>`).join('')}</select>${selected && !model ? `<p class="notice warning">已保存的模型 ${esc(selected)} 当前不可选或尚未验证，请连接后重新核对。</p>` : ''}${model ? `<p class="model-source">模型来源：${esc(model.provider)} · ID ${esc(model.id)}</p>${model.notices.map((text) => `<div class="notice warning">${esc(text)}</div>`).join('')}` : ''}<p class="native-copy muted">已读取 ${models.filter((item) => item.enabled && item.id !== 'auto').length} 个模型${models.some((item) => item.id === 'auto') ? '及 Auto 选项' : ''}。当前仓库、PR、分析和发布仍为演示；不会调用选中模型。</p></section></div>`;
+  }
+  function nativePolicy() {
+    if (!desktopState || !policyDraft) return `<div class="page">${pageHeader('REVIEW POLICY', '审查规范尚未加载', '本机配置读取失败不会被默认值静默覆盖。')}<div class="notice warning">${esc(desktopError || '正在读取本机偏好…')}</div><button class="button" data-action="desktop-state">重新读取</button></div>`;
+    return `<div class="page">${pageHeader('REVIEW POLICY', '固定核查基线，明确项目规则', '像 code style 一样管理配置，但语义审查需要证据和上下文，不保证像 lint 一样完全确定。')}<form id="policy-form" class="connection-card"><h2>通用报告基线</h2><ul class="policy-baseline"><li>明确代码位置、触发条件和实际影响。</li><li>检查上下游保障与反例，不把局部疑点直接报成 Bug。</li><li>区分缺陷、待核实与合理取舍；相同根因不重复报告。</li><li>格式与机械规则交给 lint；不能虚构已执行的测试或验证。</li></ul><h3>核查方向 · 可配置</h3>${desktopState.checkDefinitions.map((item) => `<label class="repo-choice"><input name="policy-check" type="checkbox" value="${item.id}" ${policyDraft.enabledChecks.includes(item.id) ? 'checked' : ''}><span><strong>${esc(item.title)}</strong><small>${esc(item.description)}</small></span></label>`).join('')}<label class="field-label" for="policy-repository">仓库级附加规则（当前为示例仓库）</label><select id="policy-repository">${[...new Set(specs.map((item) => `northstar/${item.repo}`))].map((repo) => `<option ${repo === policyRepository ? 'selected' : ''}>${repo}</option>`).join('')}</select><label class="field-label" for="policy-instructions">业务约束与团队约定</label><textarea id="policy-instructions" rows="6" placeholder="例如：金额以整数分存储；支付操作必须幂等；说明已有保障和适用路径。">${esc(policyDraft.repositoryInstructions[policyRepository] ?? '')}</textarea><p class="muted native-copy">本次 PR 的补充说明通过“审查上下文”提供。配置保存于当前电脑，不写入真实仓库。</p><div class="policy-actions"><span id="policy-state" class="muted">规范 v${desktopState.preferences.reviewPolicy.revision}${policyDirty ? ' · 修改未保存' : ' · 已保存'}</span><button type="submit" class="button primary" ${desktopBusy || !policyDirty ? 'disabled' : ''}>保存审查规范</button></div><div class="notice warning">本轮只验证配置的保存和读取。示例审查不执行自定义规则，也不调用真实模型；规则引擎接入后才会依据这份配置分析代码。</div></form></div>`;
   }
   function findingList(pr) {
     if (pr.review.phase === 'running') return `<div class="run-state"><div class="spinner"></div><h3>${stages[Math.min(pr.review.stage, 3)]}</h3><p>正在运行预设流程，不调用模型。</p><div class="progress"><span style="width:${(pr.review.stage + 1) * 25}%"></span></div></div>`;
@@ -277,7 +316,13 @@
     const selection = focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement && ['search', 'text', 'url'].includes(focused.type) ? [focused.selectionStart, focused.selectionEnd] : null;
     const positions = Object.fromEntries(['.page', '.code-scroll', '.review-scroll', '.file-list'].map((key) => [key, document.querySelector(key)?.scrollTop || 0]));
     app.className = state.route === 'pr' ? 'focus-mode' : '';
-    app.innerHTML = `${nav()}<div class="main-shell"><div class="demo-strip"><span><i></i>交互演示 · 虚构工作区，未连接模型或 GitHub</span><span>研究驱动产品探索</span></div><main id="main" tabindex="-1">${state.route === 'pr' ? reviewPage() : state.route === 'connections' ? connections() : state.route === 'history' ? history() : inbox()}</main></div>`;
+    app.innerHTML = `${nav()}<div class="main-shell"><div class="demo-strip"><span><i></i>${desktop ? '桌面原型 · 账号与模型目录真实，仓库 / PR / 审查为演示' : '交互演示 · 虚构工作区，未连接模型或 GitHub'}</span><span>${desktop ? 'Electron + Copilot SDK' : '研究驱动产品探索'}</span></div><main id="main" tabindex="-1">${state.route === 'pr' ? reviewPage() : state.route === 'connections' ? connections() : state.route === 'policy' && desktop ? nativePolicy() : state.route === 'history' ? history() : inbox()}</main></div>`;
+    if (desktop && state.route === 'pr') {
+      const pr = active(), run = document.getElementById('run-review');
+      run.innerHTML = `${icon(pr.review.phase === 'running' ? 'close' : 'play')}${pr.review.phase === 'running' ? '取消演示' : '运行演示审查'}`;
+      const model = desktopState?.preferences.selectedModel;
+      document.querySelector('.pr-header').insertAdjacentHTML('beforeend', `<div class="native-review-boundary">${icon('info')}当前模型选择：${esc(model ?? '尚未选择')} · 规范 v${desktopState?.preferences.reviewPolicy.revision ?? '—'}。此 PR 的预设分析不调用模型、不执行自定义规范。</div>`);
+    }
     if (state.route === 'pr' && !current(active())) {
       document.querySelectorAll('.finding-actions [data-action="patch"],.finding-actions [data-action="confirm"],.finding-actions [data-action="dismiss"],.finding-actions [data-action="reopen-finding"]').forEach((button) => { button.disabled = true; });
     }
@@ -333,13 +378,20 @@
     document.querySelector('[form="publish-form"]').disabled = !!reasons.length;
   }
   function about() {
-    modal('这套原型从哪里来', `<p class="modal-intro">唯一预设方向：AI 代码审查。Web 团队工作台是本轮调研后的设计选择，不继承旧原型的桌面形态、仓库首页或布局限制。</p><h3>采用的产品主线</h3><ol><li>PR 收件箱帮助确定先看什么。</li><li>在 Diff 内核查发现，并按需读取关联上下文。</li><li>把采纳、不采纳、建议修改和验证区分开。</li><li>审查记录绑定快照，新提交需要复审。</li></ol><h3>官方依据</h3><ul class="sources"><li><a href="https://docs.coderabbit.ai/overview/pull-request-review" target="_blank" rel="noreferrer">CodeRabbit：PR / 增量审查、上下文与建议</a></li><li><a href="https://docs.devin.ai/work-with-devin/devin-review" target="_blank" rel="noreferrer">Devin Review：Diff、发现、代码库问答与修复</a></li><li><a href="https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-code-review?tool=webui" target="_blank" rel="noreferrer">GitHub Copilot：请求审查、严重级别、建议与重新审查</a></li></ul><p class="muted">这些资料支持流程借鉴，不证明本原型的准确率。初始连接、PR、结果、问答、检查和发布均为虚构演示；内容仅保留在页面内存，刷新恢复初始示例。</p>`, '<button class="button" data-action="close">关闭</button><button class="button" data-action="reset-confirm">重置演示</button>');
+    const intro = desktop ? '当前原型是独立的 Electron 桌面应用，使用官方 Copilot SDK 读取真实账号与模型目录；不依赖 VS Code 扩展。审查工作流仍由调研驱动。' : '唯一预设方向：AI 代码审查。Web 团队工作台是本轮调研后的设计选择，不继承旧原型的桌面形态、仓库首页或布局限制。';
+    const boundary = desktop ? '账号和模型目录真实，模型选择与规范保存到本机；仓库、PR、结果、问答、检查和发布仍为演示。未调用选中模型、未执行自定义规则；刷新只恢复演示流程，不清除本机设置。' : '初始连接、PR、结果、问答、检查和发布均为虚构演示；内容仅保留在页面内存，刷新恢复初始示例。';
+    modal('这套原型从哪里来', `<p class="modal-intro">${intro}</p><h3>采用的产品主线</h3><ol><li>PR 收件箱帮助确定先看什么。</li><li>在 Diff 内核查发现，并按需读取关联上下文。</li><li>把采纳、不采纳、建议修改和验证区分开。</li><li>审查记录绑定快照，新提交需要复审。</li></ol><h3>官方依据</h3><ul class="sources"><li><a href="https://docs.coderabbit.ai/overview/pull-request-review" target="_blank" rel="noreferrer">CodeRabbit：PR / 增量审查、上下文与建议</a></li><li><a href="https://docs.devin.ai/work-with-devin/devin-review" target="_blank" rel="noreferrer">Devin Review：Diff、发现、代码库问答与修复</a></li><li><a href="https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-code-review?tool=webui" target="_blank" rel="noreferrer">GitHub Copilot：请求审查、严重级别、建议与重新审查</a></li>${desktop ? '<li><a href="https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate" target="_blank" rel="noreferrer">Copilot SDK：应用中的用户认证</a></li>' : ''}</ul><p class="muted">这些资料支持流程借鉴，不证明本原型的准确率。${boundary}</p>`, '<button class="button" data-action="close">关闭</button><button class="button" data-action="reset-confirm">重置演示</button>');
   }
   document.addEventListener('click', (event) => {
     const button = event.target instanceof Element ? event.target.closest('[data-action]') : null;
     if (!button || button.disabled) return;
     if (button.tagName === 'A' && button.dataset.action) event.preventDefault();
     const { action, id } = button.dataset;
+    if (desktop && action.startsWith('desktop-')) {
+      const requests = { 'desktop-connect': 'connect', 'desktop-state': 'state', 'desktop-login': 'login', 'desktop-cancel-login': 'cancel-login', 'desktop-disconnect': 'disconnect' };
+      if (requests[action]) void desktopRequest({ kind: requests[action] });
+      return;
+    }
     try {
       if (action === 'close') { dialog.close(); pendingPatch = null; pendingPublish = null; return; }
       if (action === 'theme') { document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; render(); return; }
@@ -380,11 +432,29 @@
     } catch (error) { notify(error.message); }
   });
   document.addEventListener('input', (event) => {
+    if (event.target.id === 'policy-instructions' && policyDraft) {
+      policyDraft.repositoryInstructions[policyRepository] = event.target.value;
+      policyDirty = true;
+      document.getElementById('policy-state').textContent = `规范 v${desktopState.preferences.reviewPolicy.revision} · 修改未保存`;
+      document.querySelector('#policy-form button[type="submit"]').disabled = desktopBusy;
+      return;
+    }
     if (event.target.id === 'search') { state.search = event.target.value; render(); }
     if (event.target.id === 'chat-input') active().chatDraft = event.target.value;
     if (event.target.id === 'review-body') { active().notes = event.target.value; active().notesKey = snapshotKey(active()); refreshPublish(); }
   });
   document.addEventListener('change', (event) => {
+    if (event.target.id === 'desktop-model' && desktop) {
+      void desktopRequest({ kind: 'select-model', model: event.target.value }).then((result) => { if (result) notify('模型选择已保存。本轮审查仍为演示，不调用此模型。'); });
+      return;
+    }
+    if (event.target.id === 'policy-repository') { policyRepository = event.target.value; render(); return; }
+    if (event.target.name === 'policy-check' && policyDraft) {
+      policyDraft.enabledChecks = [...document.querySelectorAll('[name="policy-check"]:checked')].map((input) => input.value);
+      policyDirty = true;
+      render();
+      return;
+    }
     if (event.target.id === 'repo-filter') { state.repo = event.target.value; render(); }
     if (event.target.id === 'verdict') refreshPublish();
     if (event.target.name === 'enabled-repo') {
@@ -397,6 +467,11 @@
     event.preventDefault();
     const form = event.target;
     if (!form.reportValidity()) return;
+    if (form.id === 'policy-form' && desktop && policyDraft) {
+      void desktopRequest({ kind: 'save-policy', enabledChecks: policyDraft.enabledChecks, repositoryInstructions: policyDraft.repositoryInstructions })
+        .then((result) => { if (result) notify('审查规范已保存到本机；示例分析未执行这些规则。'); });
+      return;
+    }
     try {
       const pr = active();
       if (form.id === 'context-form') setContext(pr, document.getElementById('context-input').value);
@@ -424,5 +499,14 @@
   });
   window.addEventListener('error', (event) => notify(`原型脚本错误：${event.message}`));
   window.addEventListener('unhandledrejection', (event) => notify(`操作失败：${String(event.reason)}`));
+  window.addEventListener('studio-error', (event) => notify(String(event.detail)));
   render();
+  if (desktop) {
+    desktop.onState((next) => {
+      desktopState = next;
+      if (!policyDraft) policyDraft = clone(next.preferences.reviewPolicy);
+      render();
+    });
+    void desktopRequest({ kind: 'state' }).then((result) => { if (result) return desktopRequest({ kind: 'connect' }); });
+  }
 }());
