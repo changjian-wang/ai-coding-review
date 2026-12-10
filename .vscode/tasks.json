@@ -18,6 +18,20 @@
       "isBackground": true,
       "group": "build",
       "problemMatcher": []
+    },
+    {
+      "label": "Review Studio: Start local OAuth",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": ["-NoLogo", "-NoProfile", "-File", "${workspaceFolder}\\apps\\auth\\start-local.ps1"],
+      "isBackground": true,
+      "presentation": {
+        "reveal": "always",
+        "focus": true,
+        "echo": false,
+        "panel": "dedicated"
+      },
+      "problemMatcher": []
     }
   ]
 }

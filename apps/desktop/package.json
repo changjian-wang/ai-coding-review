@@ -11,7 +11,7 @@
     "build": "tsc --noEmit && node build.mjs",
     "start": "electron .",
     "dev": "npm run build && npm start",
-    "test": "node --test src/preferences.test.ts src/copilot.test.ts",
+    "test": "node --test src/preferences.test.ts src/copilot.test.ts src/repositoryAccount.test.ts src/githubLogin.test.ts src/gcmLogin.test.ts",
     "package": "npm run build && node build.mjs --package"
   },
   "dependencies": {

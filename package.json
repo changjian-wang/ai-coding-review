@@ -169,6 +169,7 @@
     "package": "npm run check-types && node esbuild.js --production",
     "check-types": "tsc --noEmit",
     "test": "vitest run",
+    "eval:review": "tsc -p scripts/review-eval/tsconfig.json && node scripts/review-eval/run.mjs",
     "test:host": "npm run compile && node scripts/run-host-tests.cjs",
     "test:watch": "vitest"
   },

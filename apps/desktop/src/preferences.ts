@@ -27,9 +27,6 @@ export class PreferenceStore {
     if (!this.value) throw new Error('本机偏好尚未成功加载。');
     return structuredClone(this.value);
   }
-  setModel(model: string): Promise<Preferences> {
-    return this.update((value) => ({ ...value, selectedModel: model }));
-  }
   savePolicy(enabledChecks: CheckId[], repositoryInstructions: Record<string, string>): Promise<Preferences> {
     return this.update((value) => ({
       ...value,

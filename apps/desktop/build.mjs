@@ -13,7 +13,7 @@ if (process.argv.includes('--package')) {
     name: 'Review Studio',
     platform: 'win32',
     arch: 'x64',
-    out: join(root, 'out'),
+    out: process.argv.includes('--preview') ? join(root, 'out', 'preview') : join(root, 'out'),
     overwrite: true,
     asar: false,
     prune: true,
@@ -27,6 +27,13 @@ if (process.argv.includes('--package')) {
   }
   console.log(paths.join('\n'));
 } else {
+  const authOrigin = process.env.REVIEW_STUDIO_AUTH_ORIGIN?.trim() || null;
+  if (authOrigin) {
+    const url = URL.parse(authOrigin);
+    if (url?.protocol !== 'https:' || url.origin !== authOrigin) {
+      throw new Error('REVIEW_STUDIO_AUTH_ORIGIN must be an HTTPS origin without a path.');
+    }
+  }
   await build({
     entryPoints: [join(root, 'src', 'main.ts')],
     outfile: join(root, 'dist', 'main.js'),
@@ -35,6 +42,7 @@ if (process.argv.includes('--package')) {
     format: 'esm',
     packages: 'external',
     target: 'node22',
+    define: { REVIEW_STUDIO_AUTH_ORIGIN: JSON.stringify(authOrigin) },
   });
   await build({
     entryPoints: [join(root, 'src', 'preload.ts')],
@@ -47,7 +55,7 @@ if (process.argv.includes('--package')) {
   });
   const renderer = join(root, 'dist', 'renderer');
   await mkdir(renderer, { recursive: true });
-  await Promise.all(['index.html', 'app.js', 'styles.css'].map((file) =>
+  await Promise.all(['index.html', 'app.js', 'styles.css', 'THIRD-PARTY-NOTICES.txt'].map((file) =>
     copyFile(join(root, '..', '..', 'docs', 'prototypes', 'review-research', file), join(renderer, file)),
   ));
 }

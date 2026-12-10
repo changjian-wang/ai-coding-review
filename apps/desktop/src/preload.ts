@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { isRecord, parseDesktopState } from './contracts.ts';
 import type { DesktopBridge, DesktopResult } from './contracts.ts';
+import { parseLocalGitResult } from './localGitContract.ts';
 
 const bridge: DesktopBridge = {
   async request(request) {
@@ -9,6 +10,9 @@ const bridge: DesktopBridge = {
     if (result['ok'] === false && typeof result['error'] === 'string') return { ok: false, error: result['error'] };
     if (result['ok'] === true) return { ok: true, state: parseDesktopState(result['state']) } satisfies DesktopResult;
     throw new Error('桌面进程返回了无效响应。');
+  },
+  async localGit(request) {
+    return parseLocalGitResult(await ipcRenderer.invoke('studio:local-git', request));
   },
   onState(handler) {
     const listener = (_event: Electron.IpcRendererEvent, state: unknown) => handler(parseDesktopState(state));

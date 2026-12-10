@@ -1,5 +1,6 @@
 .vscode/**
 src/**
+scripts/review-eval/**
 out/**
 node_modules/**
 esbuild.js
